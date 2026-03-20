@@ -198,7 +198,7 @@ The JavaScript handles dynamic filtering in two locations:
 
 **Course listing accordion:**
 
-<img width="1173" height="768" alt="image2" src="https://github.com/user-attachments/assets/73ded33e-51c2-4c3f-93a2-029cff3a006c" />
+<img alt="image2" src="https://github.com/user-attachments/assets/73ded33e-51c2-4c3f-93a2-029cff3a006c" />
 
 - Filters categories and courses when accordion sections are expanded
 - Uses a MutationObserver to detect dynamically loaded content
