@@ -11,8 +11,8 @@
 - [5. Configuration](#5-configuration)
   - [5.1 Plugin Settings](#51-plugin-settings)
   - [5.2 Custom Fields Setup](#52-custom-fields-setup)
-  - [5.3 JavaScript Integration](#53-javascript-integration)
-  - [5.4 Renderer Extension Integration](#54-renderer-extension-integration)
+  - [5.3 PHP Course Renderer Override](#53-php-course-renderer-override)
+  - [5.4 JavaScript Integration (Legacy)](#54-javascript-integration-legacy)
   - [5.5 Creating a Boost Child Theme (Optional)](#55-creating-a-boost-child-theme-optional)
 - [6. Usage Examples](#6-usage-examples)
 - [7. Development](#7-development)
@@ -23,7 +23,8 @@
 - [8. Directory Structure](#8-directory-structure)
 - [9. Testing](#9-testing)
   - [9.1 Running PHPUnit Tests](#91-running-phpunit-tests)
-  - [9.2 Example Test](#92-example-test)
+  - [9.2 Test Suite Overview](#92-test-suite-overview)
+  - [9.3 Key Implementation Notes](#93-key-implementation-notes)
 - [10. Troubleshooting](#10-troubleshooting)
 - [11. Compatibility](#11-compatibility)
 - [12. Useful Links](#12-useful-links)
@@ -38,7 +39,7 @@ This plugin customizes the visibility of **course categories** and **courses** b
 - The user's **domain** (extracted from the `eppn` attribute, i.e. the part after `@`)
 - A **custom field** (`colours`) defined at the course level
 
-This plugin works together with a companion plugin (`shibboleth_username_fix`) that extracts the user domain from the Shibboleth `eppn` attribute and stores it in `$SESSION->user_domain`.
+This plugin works on its own: it reads the user's institution domain from the Shibboleth `eppn` attribute. The optional companion plugin (`shibboleth_username_fix`) can also provide it through `$SESSION->user_domain`.
 
 This allows institutions in the COLOURS alliance to control which courses are visible to different groups of users.
 
@@ -54,8 +55,8 @@ This allows institutions in the COLOURS alliance to control which courses are vi
 
 When a user logs in, the plugin:
 
-- Reads the `user_domain` from `$SESSION` (set by the companion plugin `shibboleth_username_fix`, which extracts the domain part after `@` from the Shibboleth `eppn` attribute)
-- Compares it against the configured `institution_suffix` (the host university's domain, selected by an administrator from a dropdown)
+- Resolves the user's institution domain according to the **User domain source** setting (see [5.1](#51-plugin-settings)). By default it uses `$SESSION->user_domain` when the optional companion plugin `shibboleth_username_fix` sets it, and otherwise the part after `@` of the Shibboleth identity attribute (`eppn`)
+- Compares it against the configured `institution_suffix` (the local institution's domain, chosen in the universities table)
 
 #### Step 2: Group Assignment
 
@@ -83,21 +84,22 @@ Categories are automatically hidden when:
 
 #### Step 5: Integration with Moodle
 
-The filtering applies to these pages:
+The filtering applies to:
 
-- **Dashboard** – Category selector is filtered dynamically using JavaScript
-- **Course listing** (`/course/index.php`) – Filtered categories and courses are hidden
+- **Course listing** (`/course/index.php`) – Category tree and category dropdown are filtered **server-side** by the PHP course renderer. Non-allowed categories are never included in the HTML — no flash of unwanted content (FOUC) is possible.
 
 ---
 
 ## 3. Features
 
-- ✓ Filters **categories** based on course visibility
-- ✓ Selectable **institution domain** via plugin settings (dropdown with COLOURS alliance universities)
-- ✓ Works with companion plugin `shibboleth_username_fix` for `eppn`-based domain extraction
+- ✓ Filters **category tree** and **category dropdown** server-side — no flash of unwanted content (FOUC)
+- ✓ Editable **universities table** (add, edit, delete institutions and choose the local one) with no code changes
+- ✓ Configurable **user domain source**: companion plugin, Shibboleth identity attribute or e-mail domain
+- ✓ Works on its own; `shibboleth_username_fix` is optional
+- ✓ Contextual help icons on every setting
 - ✓ Compatible with **Boost** theme and child themes
+- ✓ Uses **SESSION + APPLICATION dual-cache** for minimal DB load across concurrent users
 - ✓ Includes **PHPUnit tests** for core functionality
-- ✓ Minimal performance impact (uses Moodle cache and course API)
 
 ---
 
@@ -123,6 +125,9 @@ The filtering applies to these pages:
    php admin/cli/purge_caches.php
    ```
 
+4. Add the renderer override to your theme (see [5.3](#53-php-course-renderer-override)). Without it the plugin only prepares the filter data and nothing is hidden.
+5. Configure the plugin (see [5.1](#51-plugin-settings)).
+
 ---
 
 ## 5. Configuration
@@ -136,9 +141,30 @@ Navigate to:
 
 **Available options:**
 
-- **Institution suffix**: The domain of the host university selected from a dropdown list of COLOURS alliance members
+<!-- Screenshot suggestion: full settings page (universities table + the two settings below). -->
 
-**Available institutions:**
+| Setting | What it does |
+|---|---|
+| **Universities list** | Table of the institutions known to the site. Add, edit or delete rows, and select the **local institution** with the radio button. Users of the local institution see every course; everyone else only sees courses tagged COLOURS. The local row cannot be edited or deleted until another row is selected. Pending changes are listed in a banner until you click *Save changes*. |
+| **User domain source** | Where the user's institution domain is read from at login (see below). |
+| **Identity attribute name** | Server variable that holds the `user@domain` identity (default `eppn`). Used by the *Automatic* and *Identity attribute* sources. |
+
+<!-- Screenshot suggestion: the universities table with the unsaved-changes banner visible. -->
+
+**User domain source:**
+
+| Value | Behaviour |
+|---|---|
+| **Automatic** (default) | `$SESSION->user_domain` when `shibboleth_username_fix` sets it; otherwise the domain of the identity attribute. |
+| **Companion plugin session value only** | Only the value set by `shibboleth_username_fix`. |
+| **Identity attribute** | Only the domain of the identity attribute released by the identity provider during the Shibboleth login. |
+| **E-mail address domain** | The domain of the user's e-mail. Less reliable, since users can edit their e-mail. |
+
+If no domain can be determined the user is not filtered. Changes take effect the next time a user logs in.
+
+<!-- Screenshot suggestion: the User domain source dropdown open, with the help icon popup. -->
+
+**Default institutions** (editable from the table):
 
 | Domain | University |
 |--------|------------|
@@ -182,166 +208,149 @@ The plugin requires a course custom field to function:
 
 ---
 
-### 5.3 JavaScript Integration
+### 5.3 PHP Course Renderer Override
 
-#### 5.3.1 What the JavaScript Does
+All filtering on `/course/index.php` is performed entirely **server-side**. Non-allowed categories are never included in the HTML response — no JavaScript is needed and FOUC is impossible.
 
-The JavaScript handles dynamic filtering in two locations:
+#### 5.3.1 How It Works
 
-**Dashboard category selector:**
+The Boost child theme overrides Moodle's `core_course_renderer` with two methods:
 
-<img alt="image1" src="https://github.com/user-attachments/assets/ba6cbbef-096b-4964-80cd-0e2d45b6fce1" />
+| Method | What it does |
+|--------|--------------|
+| `coursecat_category()` | Returns `''` for any category not in the allowed list — the category is absent from the HTML entirely |
+| `course_category()` | Replaces the standard action bar with a filtered anonymous subclass of `category_action_bar` that overrides `get_category_select()` to include only allowed categories in the dropdown |
 
+The filter state (whether the user is external + the list of allowed category IDs) is read once per request from the SESSION cache populated at login by the observer.
 
-- Filters the dropdown options based on allowed categories
-- Reads `categoryid` from each option's value attribute
+#### 5.3.2 File Location
 
-**Course listing accordion:**
+> **Critical:** Moodle's `theme_overridden_renderer_factory` resolves `get_renderer('core', 'course')` to the class `theme_THEME\output\core\course_renderer`. The file **must** be at `classes/output/core/course_renderer.php` — note the extra `core/` subdirectory.
 
-<img alt="image2" src="https://github.com/user-attachments/assets/73ded33e-51c2-4c3f-93a2-029cff3a006c" />
-
-- Filters categories and courses when accordion sections are expanded
-- Uses a MutationObserver to detect dynamically loaded content
-
-#### 5.3.2 Installation Steps
-
-**Step 1:** Verify your theme supports custom JavaScript
-
-Check your theme's `config.php` file (located at `theme/<themename>/config.php`):
-
-```php
-$THEME->javascripts = ['custom'];
+```
+theme/<themename>/
+└── classes/
+    └── output/
+        └── core/
+            └── course_renderer.php   ← correct path
 ```
 
-**Step 2:** Copy the JavaScript file
-
-1. Get the file from the repository: `src/js/custom.js`
-2. Copy it to your theme: `path/to/moodle/theme/<themename>/javascript/custom.js`
-
-**Step 3:** JavaScript code
-
-If the file doesn't exist, create `custom.js` and paste this code:
-
-```javascript
-document.addEventListener("DOMContentLoaded", function () {
-    // Filter on "All courses" page
-    if (document.body.id === "page-course-index-category") {
-        const allowedCourseCat = window.allowedCourseCategories;
-
-        function filterCourseCategories() {
-            if (!allowedCourseCat || allowedCourseCat.length === 0) return;
-
-            // Remove disallowed category boxes
-            document.querySelectorAll(".category").forEach(function (box) {
-                const categoryID = box.dataset.categoryid;
-                if (!allowedCourseCat.includes(categoryID)) {
-                    box.remove();
-                }
-            });
-
-            // Remove disallowed options from category selector
-            const selector = document.querySelector('.custom-select');
-            if (selector) {
-                [...selector.options].forEach(opt => {
-                    const url = new URL(opt.value, window.location.origin);
-                    const catid = url.searchParams.get("categoryid");
-
-                    if (catid && !allowedCourseCat.includes(catid)) {
-                        opt.remove();
-                    }
-                });
-            }
-        }
-
-        // Watch for DOM changes (accordion expansions)
-        const observer = new MutationObserver(() => filterCourseCategories());
-        observer.observe(document.body, { childList: true, subtree: true });
-
-        // Initial execution
-        filterCourseCategories();
-    }
-
-    // Filter on Dashboard
-    if (document.body.id === "page-site-index") {
-        const allowedCourses = window.allowedCourses;
-
-        function filterCourses() {
-            if (!allowedCourses) return;
-
-            document.querySelectorAll(".coursebox").forEach(function (box) {
-                const courseID = box.dataset.courseid;
-                if (!allowedCourses.includes(courseID)) {
-                    box.remove();
-                }
-            });
-        }
-
-        // Watch for DOM changes
-        const observer = new MutationObserver(() => filterCourses());
-        observer.observe(document.body, { childList: true, subtree: true });
-
-        // Initial execution
-        filterCourses();
-    }
-});
-```
-
----
-
-### 5.4 Renderer Extension Integration
-
-#### 5.4.1 Why Use a Renderer?
-
-The renderer serves three purposes:
-
-1. **Injects JavaScript** without modifying Moodle core
-2. **Separates concerns** between backend logic and frontend filtering
-3. **Provides filtered data** to JavaScript only when needed
-
-#### 5.4.2 Can This Be Improved?
-
-Yes! This approach was chosen for practicality, but filtering could also be done entirely in PHP at the renderer or theme level. Contributions and suggestions are welcome.
-
-#### 5.4.3 Implementation Steps
-
-**Step 1:** Create the renderer file
-
-In your Boost child theme, create:  
-`themes/<themename>/classes/output/core_renderer.php`
-
-**Step 2:** Extend Moodle's core renderer
+#### 5.3.3 Implementation
 
 ```php
 <?php
-namespace theme_mychild\output;
+namespace theme_mychild\output\core;
 
-class core_renderer extends \core_renderer {
-    public function standard_head_html() {
-        global $USER;
+defined('MOODLE_INTERNAL') || die;
 
-        // Get filtered categories from cache
+class course_renderer extends \core_course_renderer {
+
+    private ?bool  $userfiltered      = null;
+    private ?array $allowedcategorymap = null;
+
+    private function load_filter_data(): void {
+        if ($this->userfiltered !== null) {
+            return; // already loaded for this request
+        }
+        global $CFG, $USER;
+        require_once($CFG->dirroot . '/local/filtercolourscourses/lib.php');
+
         $cache = \cache::make('local_filtercolourscourses', 'filtered_course_categories');
-        $data = $cache->get($USER->id);
+        $data  = $cache->get($USER->id);
 
-        $categoryids = ($data && $data['filtered']) ? $data['categoryids'] : [];
+        if (!$data || empty($data['filtered'])) {
+            $this->userfiltered = false;
+            return;
+        }
+        $this->userfiltered       = true;
+        $categoryids              = !empty($data['categoryids'])
+            ? $data['categoryids']
+            : local_filtercolourscourses_get_colours_categoryids();
+        $this->allowedcategorymap = array_flip(array_map('strval', $categoryids));
+    }
 
-        // Inject allowed categories into JavaScript
-        $this->page->requires->js_init_code(
-            'window.allowedCourseCategories = ' . json_encode($categoryids) . ';'
-        );
+    private function is_category_allowed(int $categoryid): bool {
+        $this->load_filter_data();
+        if (!$this->userfiltered) {
+            return true;
+        }
+        return isset($this->allowedcategorymap[(string) $categoryid]);
+    }
 
-        return parent::standard_head_html();
+    /** Filter the category tree — non-allowed nodes are absent from the HTML. */
+    protected function coursecat_category(\coursecat_helper $chelper, $coursecat, $depth) {
+        if (!$this->is_category_allowed($coursecat->id)) {
+            return '';
+        }
+        return parent::coursecat_category($chelper, $coursecat, $depth);
+    }
+
+    /** Filter the category dropdown via a filtered anonymous subclass of category_action_bar. */
+    public function course_category($category) {
+        global $CFG;
+        // resolve $coursecat from $category …
+        $this->load_filter_data();
+
+        if ($this->userfiltered && !empty($this->allowedcategorymap)) {
+            $allowedmap = $this->allowedcategorymap;
+            $actionbar  = new class($this->page, $coursecat, $allowedmap)
+                extends \core_course\output\category_action_bar {
+
+                private array $allowedmap;
+
+                public function __construct(\moodle_page $page, object $cat, array $map) {
+                    $this->allowedmap = $map;
+                    parent::__construct($page, $cat);
+                }
+
+                protected function get_category_select(\renderer_base $output): ?object {
+                    if ($this->searchvalue || \core_course_category::is_simple_site()) {
+                        return null;
+                    }
+                    $all      = \core_course_category::make_categories_list();
+                    $filtered = array_filter(
+                        $all,
+                        fn($id) => isset($this->allowedmap[(string) $id]),
+                        ARRAY_FILTER_USE_KEY
+                    );
+                    if (empty($filtered)) {
+                        return null;
+                    }
+                    $options = [];
+                    foreach ($filtered as $id => $name) {
+                        $url = new \moodle_url($this->page->url, ['categoryid' => $id]);
+                        $options[$url->out()] = $name;
+                    }
+                    $current = new \moodle_url($this->page->url, ['categoryid' => $this->category->id]);
+                    $select  = new \url_select($options, $current, null);
+                    $select->set_label(get_string('categories'), ['class' => 'sr-only']);
+                    $select->class .= ' text-truncate w-100';
+                    return $select->export_for_template($output);
+                }
+            };
+        } else {
+            $actionbar = new \core_course\output\category_action_bar($this->page, $coursecat);
+        }
+        // render template and return output …
     }
 }
 ```
 
-**Step 3:** Clear caches
+**Step 4:** Clear caches after creating the file
 
 ```bash
 php admin/cli/purge_caches.php
 ```
 
-Now the JavaScript will automatically receive the filtered category data.
+---
+
+### 5.4 JavaScript Integration (Legacy)
+
+> **Note:** JavaScript-based filtering of `/course/index.php` is **no longer needed**. Both the category tree and the category dropdown are now filtered server-side by the PHP renderer (see [section 5.3](#53-php-course-renderer-override)).
+
+The original approach injected `window.allowedCourseCategories` into the page `<head>` via a `core_renderer::standard_head_html()` override, then used JavaScript to remove DOM elements client-side. This caused a brief flash of unwanted content (FOUC) before the JS ran and relied on client-side timing. It has been superseded by the server-side renderer.
+
+If your use case requires client-side filtering for other pages or custom widgets, you can still inject data from the SESSION cache using a `core_renderer::standard_head_html()` override and filter DOM elements in JavaScript.
 
 ---
 
@@ -381,8 +390,7 @@ theme/mychild/
 ├── version.php
 ├── config.php
 ├── lang/en/theme_mychild.php
-├── classes/output/core_renderer.php
-└── javascript/custom.js
+└── classes/output/core/course_renderer.php
 ```
 
 #### Step 2: Configure the Theme
@@ -395,7 +403,6 @@ defined('MOODLE_INTERNAL') || die();
 
 $THEME->name = 'mychild';
 $THEME->parents = ['boost'];
-$THEME->javascripts = ['custom'];
 $THEME->sheets = [];
 ```
 
@@ -407,21 +414,16 @@ defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'theme_mychild';
 $plugin->version = 2025010100;
-$plugin->requires = 2024042200; // Moodle 4.5
+$plugin->requires = 2024100700; // Moodle 4.5.
 $plugin->maturity = MATURITY_STABLE;
 ```
 
 #### Step 3: Add the Renderer
 
-Copy the renderer code from section 5.4.3 into:  
-`classes/output/core_renderer.php`
+Copy the renderer code from section [5.3.3](#533-implementation) into:  
+`classes/output/core/course_renderer.php`
 
-#### Step 4: Add the JavaScript
-
-Copy the custom.js code from section 5.3.2 into:  
-`javascript/custom.js`
-
-#### Step 5: Activate and Test
+#### Step 4: Activate and Test
 
 1. Install the theme via CLI:
 
@@ -432,8 +434,8 @@ Copy the custom.js code from section 5.3.2 into:
 2. Activate it: **Site administration → Appearance → Themes → Theme selector**
 
 3. Test as a user with an external institution:
-   - Dashboard category selector should hide filtered categories
-   - Course listing should hide filtered courses/categories
+   - Course listing (`/course/index.php`) should show only COLOURS categories — both in the tree and in the dropdown
+   - Log out and back in to repopulate the SESSION cache if categories still appear
 
 ---
 
@@ -491,7 +493,7 @@ While originally designed for the COLOURS alliance universities, this plugin can
 
 ### 7.2 Companion Plugin
 
-This plugin depends on `shibboleth_username_fix` to populate `$SESSION->user_domain` with the domain portion of the user's `eppn` attribute. Without this companion plugin, the observer will not apply any filtering.
+`shibboleth_username_fix` is optional and only needed when your site must rewrite Shibboleth usernames (for example to mark users from other institutions). The filter does not depend on it: with the default **Automatic** source it reads the domain from the identity attribute when the companion plugin is absent, so installing the filter alone is enough.
 
 ### 7.3 License
 
@@ -500,7 +502,7 @@ Modifications and contributions are welcome!
 
 ### 7.4 Contributing
 
-See `CONTRIBUTING.md` in the repository for contribution guidelines.
+Open an issue or a pull request in the project repository.
 
 ---
 
@@ -508,16 +510,17 @@ See `CONTRIBUTING.md` in the repository for contribution guidelines.
 
 ```
 local/filtercolourscourses/
-├── classes/              # PHP classes (includes observer)
-├── db/                   # Database definitions (cache, events)
-├── lang/
-│   ├── en/              # English language strings
-│   ├── fr/              # French language strings
-│   └── es/              # Spanish language strings
-├── tests/               # PHPUnit tests
-├── lib.php              # Core functions (filtering logic)
-├── settings.php         # Admin settings interface
-└── version.php          # Plugin metadata
+├── amd/                  # AMD module of the universities table (src/ and build/)
+├── classes/              # PHP classes (observer, admin setting, privacy provider)
+├── db/                   # Cache and event definitions
+├── lang/                 # Language packs: en, es, fr, de, it, sv, pl, hr, mk, lv
+├── pix/                  # Plugin icon
+├── templates/admin/      # Mustache templates of the universities table
+├── tests/                # PHPUnit tests
+├── CHANGES.md            # Changelog
+├── lib.php               # Core functions (domain resolution, filtering logic)
+├── settings.php          # Admin settings page
+└── version.php           # Plugin metadata
 ```
 
 ---
@@ -526,33 +529,68 @@ local/filtercolourscourses/
 
 ### 9.1 Running PHPUnit Tests
 
-From the plugin directory:
+Initialise the PHPUnit environment once (only needed after installation or a Moodle upgrade):
 
 ```bash
 cd path/to/moodle
+php admin/tool/phpunit/cli/init.php
+```
+
+Run only this plugin's suite:
+
+```bash
 vendor/bin/phpunit --testsuite local_filtercolourscourses_testsuite
 ```
 
-### 9.2 Example Test
+Or filter by class name:
 
-From `tests/filter_test.php`:
+```bash
+vendor/bin/phpunit --filter filter_test
+```
+
+### 9.2 Test Suite Overview
+
+The test class `filter_test` (in `tests/filter_test.php`) contains **29 tests** organised in eight groups:
+
+| Group | Tests | What is covered |
+|---|---|---|
+| `local_filtercolourscourses_get_filtered_courses_by_customfield` | 5 | Tagged course visible, untagged excluded, return types are `int`, missing field returns `[]`, multiple courses |
+| `local_filtercolourscourses_get_category_path` | 3 | Root category, parent included, 3-level ancestor chain |
+| `local_filtercolourscourses_get_colours_categoryids` | 5 | Empty result, direct category, ancestors included, APPLICATION cache hit, missing field |
+| `local_filtercolourscourses_invalidate_shared_cache` | 2 | DB re-query after invalidation, cache entry removed |
+| `local_filtercolourscourses_get_filtered_categories_by_customfield` | 4 | `filtered` flag true/false, return structure, `categoryids` contents |
+| Observer `usr_logged` | 3 | External user → SESSION cache written; local user → skipped; empty domain → skipped |
+| `local_filtercolourscourses_resolve_user_domain` and observer | 5 | Domain from the identity attribute, attribute ignored without an IdP session, session value preferred, e-mail source, external user filtered from the attribute |
+| Observer `usr_logged_out` / `course_updated` | 2 | Logout clears SESSION cache; course update invalidates APPLICATION cache |
+
+### 9.3 Key Implementation Notes
+
+**Custom field data**
+
+The plugin's SQL matches courses where `intvalue = 2` OR `value = '2'` OR `value = 'Yes'`. Tests insert the field data accordingly:
 
 ```php
-public function test_filtered_courses_for_external_user() {
-    // Simulate an external COLOURS user
-    $userdomain = 'uni-paderborn.de';
-    $localinstitutiondomain = 'univ-lemans.fr';
-    
-    // Create a test course with 'colours' custom field
-    $course = $this->getDataGenerator()->create_course();
-    
-    // Get filtered courses (domains differ → filtering applied)
-    $filtered = get_filtered_courses_by_customfield($userdomain, $localinstitutiondomain);
-    
-    // Assert course is in filtered list
-    $this->assertContains($course->id, $filtered);
-}
+$DB->insert_record('customfield_data', (object) [
+    'fieldid'      => $this->coloursFieldId,
+    'instanceid'   => $courseId,
+    'intvalue'     => 2,
+    'value'        => '2',
+    'valueformat'  => 0,
+    'timecreated'  => time(),
+    'timemodified' => time(),
+]);
 ```
+
+**Shared helpers**
+
+Each test class instance uses two private helpers:
+
+- `set_up_colours_field()` — creates a single `colours` custom field (shortname `colours`, type `checkbox`) in `setUp()` so every test shares the same field without duplicate shortname conflicts.
+- `tag_course_as_colours(int $courseId)` — inserts the correct `customfield_data` row for a given course.
+
+**Cache isolation**
+
+`setUp()` calls `local_filtercolourscourses_invalidate_shared_cache()` before every test to guarantee a clean APPLICATION cache state. `resetAfterTest(true)` handles database teardown.
 
 ---
 
@@ -563,28 +601,23 @@ public function test_filtered_courses_for_external_user() {
 **Categories still showing for external users:**
 
 - Verify the `colours` (or `is_colours`) custom field exists and has correct values (`Yes`, `2`, or `intvalue = 2`)
-- Check that `institution_suffix` setting is correctly selected in the plugin dropdown
-- Verify the companion plugin `shibboleth_username_fix` is installed and `$SESSION->user_domain` is being set
+- Check that the local institution is selected in the universities table
+- Check **User domain source**: with `auto` either the companion plugin sets `$SESSION->user_domain` or the identity attribute (`eppn`) must reach PHP during the Shibboleth login
 - Clear all caches: `php admin/cli/purge_caches.php`
 
-**JavaScript not working:**
+**Renderer not filtering categories:**
 
-- Confirm `custom.js` is in the correct theme folder
-- Verify theme config includes: `$THEME->javascripts = ['custom'];`
-- Check browser console for JavaScript errors
-
-**Renderer not loading data:**
-
-- Ensure renderer class namespace matches your theme name
-- Verify cache is being populated by the plugin
-- Check file permissions on the renderer file
+- Ensure the file is at `theme/<themename>/classes/output/core/course_renderer.php` (note the `core/` subdirectory)
+- Verify the namespace is `theme_THEMENAME\output\core` and the class is `course_renderer extends \core_course_renderer`
+- The user must **log out and back in** after plugin installation — the observer writes the SESSION cache data at login
+- Clear all caches: `php admin/cli/purge_caches.php`
 
 ---
 
 ## 11. Compatibility
 
-- **Moodle version**: 4.5+ (tested with 4.5)
-- **PHP version**: 8.2+
+- **Moodle version**: 4.5 LTS to 5.3 (`$plugin->supported = [405, 503]`)
+- **PHP version**: the versions supported by your Moodle release (8.1+)
 - **Theme**: Boost and Boost child themes
 - **Database**: Works with all Moodle-supported databases
 
@@ -605,5 +638,4 @@ public function test_filtered_courses_for_external_user() {
 For issues, questions, or contributions:
 
 - Open an issue in the repository
-- Refer to `CONTRIBUTING.md` for contribution guidelines
 - Check the troubleshooting section above
