@@ -47,7 +47,7 @@ This allows institutions in the COLOURS alliance to control which courses are vi
 
 ## 2. How the Plugin Works
 
-<img alt="schema" src="https://github.com/user-attachments/assets/cada59c3-6827-4e38-bcea-a48956451864" />
+<img alt="LocalFilterCOLOURSCourses V4 Schema" src="https://github.com/user-attachments/assets/78a6ac1e-f893-41ef-bd72-52af947a1611" />
 
 ### 2.1 Main Steps
 
@@ -137,7 +137,8 @@ The filtering applies to:
 Navigate to:  
 **Site administration → Plugins → Local plugins → Filter COLOURS Courses**
 
-<img alt="image4" src="https://github.com/user-attachments/assets/a7e6d8d6-f4b7-460d-bffc-1bff9cbeb8d1" />
+<img alt="image4" src="https://github.com/user-attachments/assets/66f6c1b5-8c8b-46ce-a90c-6219c5f1ba3e" />
+
 
 **Available options:**
 
@@ -190,7 +191,9 @@ If no domain can be determined the user is not filtered. Changes take effect the
 
 The plugin requires a course custom field to function:
 
-<img alt="image3" src="https://github.com/user-attachments/assets/fd6bbafb-362e-40bc-8ee2-5504deaeb2b5" />
+
+<img alt="Course custom field" src="https://github.com/user-attachments/assets/45d2bdf3-e630-49aa-bfca-6fadc7d740e7" />
+
 
 
 **Configuration:**
